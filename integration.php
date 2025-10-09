@@ -79,7 +79,16 @@ class TrafficManagerWc_Integration extends WC_Integration {
                 // Send the conversion postback if 'send_pending_conv' is enabled (and not in leads mode)
 				$this->postback($order_id, 'new_order', $tm_clickid);
 			}
+
+            return;
 		}
+
+        // If there is no clickid but the order has a promo code, send the postback as well
+        $order = wc_get_order( $order_id );
+        $promoCode = $this->getCouponFromOrder( $order );
+        if ( $promoCode ) {
+            $this->postback($order_id, 'new_order');
+        }
 	}
 
 	/**
@@ -277,6 +286,71 @@ class TrafficManagerWc_Integration extends WC_Integration {
 		return ob_get_clean();
 	}
 
+	public function admin_options() {
+		ob_start();
+		parent::admin_options();
+		$left = ob_get_clean();
+
+		echo '<div class="tm-layout" style="display:flex; gap:24px; align-items:flex-start;">';
+		// Left: default settings (includes Save)
+		echo '<div class="tm-left" style="flex:1 1 60%">' . $left . '</div>';
+		// Right: Promo Codes panel
+		echo '<div class="tm-right" style="flex:1 1 40%">';
+		echo '<h2>' . esc_html__( 'Promo Codes', 'trafficmanager-plugin' ) . '</h2>';
+		$last = get_option( 'trafficmanager_wc_last_import_result', array() );
+		if ( isset( $_GET['tm_import_done'] ) ) {
+			$processed = isset( $last['processed'] ) ? intval( $last['processed'] ) : 0;
+			$created = isset( $last['created'] ) ? intval( $last['created'] ) : 0;
+			$updated = isset( $last['updated'] ) ? intval( $last['updated'] ) : 0;
+			$skipped = isset( $last['skipped'] ) ? intval( $last['skipped'] ) : 0;
+			echo '<p><strong>' . esc_html__( 'Manual import finished.', 'trafficmanager-plugin' ) . '</strong> ' . esc_html__( 'Processed', 'trafficmanager-plugin' ) . ': ' . $processed . ', ' . esc_html__( 'Created', 'trafficmanager-plugin' ) . ': ' . $created . ', ' . esc_html__( 'Updated', 'trafficmanager-plugin' ) . ': ' . $updated . ', ' . esc_html__( 'Skipped', 'trafficmanager-plugin' ) . ': ' . $skipped . '.</p>';
+		}
+		$action_url = admin_url( 'admin-post.php' );
+		$nonce = wp_create_nonce( 'tm_run_import' );
+		echo '<p><a class="button button-primary" href="' . esc_url( $action_url . '?action=tm_run_import&_wpnonce=' . $nonce ) . '">' . esc_html__( 'Run manual import', 'trafficmanager-plugin' ) . '</a></p>';
+
+		$last = get_option( 'trafficmanager_wc_last_import_result', array() );
+		echo '<h3>' . esc_html__( 'Last Import', 'trafficmanager-plugin' ) . '</h3>';
+		if ( $last ) {
+			$when_site = isset( $last['timestamp'] ) ? wp_date( 'Y-m-d H:i:s', $last['timestamp'] ) : '-';
+			echo '<table class="form-table"><tbody>';
+			echo '<tr><th>' . esc_html__( 'When', 'trafficmanager-plugin' ) . '</th><td>' . esc_html( $when_site ) . '</td></tr>';
+			echo '<tr><th>' . esc_html__( 'Processed', 'trafficmanager-plugin' ) . '</th><td>' . intval( $last['processed'] ) . '</td></tr>';
+			echo '<tr><th>' . esc_html__( 'Created', 'trafficmanager-plugin' ) . '</th><td>' . intval( $last['created'] ) . '</td></tr>';
+			echo '<tr><th>' . esc_html__( 'Updated', 'trafficmanager-plugin' ) . '</th><td>' . intval( $last['updated'] ) . '</td></tr>';
+			echo '<tr><th>' . esc_html__( 'Skipped', 'trafficmanager-plugin' ) . '</th><td>' . intval( $last['skipped'] ) . '</td></tr>';
+			echo '</tbody></table>';
+			if ( ! empty( $last['imported_codes'] ) ) {
+				echo '<p><strong>' . esc_html__( 'Imported codes', 'trafficmanager-plugin' ) . ':</strong></p><ul>';
+				foreach ( $last['imported_codes'] as $c ) {
+					echo '<li>' . esc_html( $c ) . '</li>';
+				}
+				echo '</ul>';
+			}
+			if ( ! empty( $last['skipped_codes'] ) ) {
+				echo '<p><strong>' . esc_html__( 'Skipped codes (already existed, not imported)', 'trafficmanager-plugin' ) . ':</strong></p><ul>';
+				foreach ( $last['skipped_codes'] as $c ) {
+					echo '<li>' . esc_html( $c ) . '</li>';
+				}
+				echo '</ul>';
+			}
+		} else {
+			echo '<p>' . esc_html__( 'No imports yet.', 'trafficmanager-plugin' ) . '</p>';
+		}
+
+		$next = function_exists( 'wp_next_scheduled' ) ? wp_next_scheduled( 'trafficmanager_wc_fetch_promo_codes' ) : false;
+		$next_human_site = $next ? wp_date( 'Y-m-d H:i:s', $next ) : '-';
+		$next_human_utc = $next ? gmdate( 'Y-m-d H:i:s', $next ) : '-';
+		echo '<h3>' . esc_html__( 'Import Cron Status', 'trafficmanager-plugin' ) . '</h3>';
+		echo '<table class="form-table"><tbody>';
+		echo '<tr><th>' . esc_html__( 'Next run (site TZ)', 'trafficmanager-plugin' ) . '</th><td>' . esc_html( $next_human_site ) . '</td></tr>';
+		echo '<tr><th>' . esc_html__( 'Next run (UTC)', 'trafficmanager-plugin' ) . '</th><td>' . esc_html( $next_human_utc ) . '</td></tr>';
+		echo '</tbody></table>';
+
+		echo '</div>'; // right
+		echo '</div>'; // layout
+	}
+
 
     /**
      * Sends the S2S postback
@@ -340,16 +414,32 @@ class TrafficManagerWc_Integration extends WC_Integration {
 			$action = '';
 		}
 
+		// Detect UA and IP similar to postback
+		$ua = '';
+		if ( isset( $_SERVER['HTTP_USER_AGENT'] ) ) {
+			$ua = sanitize_text_field( substr( (string) $_SERVER['HTTP_USER_AGENT'], 0, 512 ) );
+		}
+		$ip = $this->detectClientIp();
+
+        $order_data = $order->get_data();
+
+        // Add promo code used on the order, if any
+        $promoCode = $this->getCouponFromOrder( $order );
+        if ( $promoCode ) {
+        	$order_data['promo_code'] = $promoCode;
+        }
+
 		wp_remote_post( 'https://' . $postbackUrl['host'] . '/lead/woocommerce/?key=' . $args['key'], array(
 			'body' => array(
-				'data'   => json_encode( $order->get_data() ),
+				'data'   => json_encode( $order_data ),
 				'items'  => json_encode( $items ),
 				'amount' => $orderAmount,
-                'action' => $action,
+				'action' => $action,
+				'ua'     => $ua,
+				'ip'     => $ip,
 			)
 		) );
 	}
-
 
 	private function sendPostback( $orderId, $status ) {
         if (!isset( $this->settings['postbackUrl'] ) ) {
@@ -363,20 +453,22 @@ class TrafficManagerWc_Integration extends WC_Integration {
 	    }
     }
 
-	private function postback( $orderId, $status, $clickId = null ) {
+    private function postback( $orderId, $status, $clickId = null ) {
         try {
-
             $order = new WC_Order( $orderId );
 
 	        if ( is_null( $clickId ) && $order->get_meta( 'tm_clickid' ) ) {
 		        $clickId = $order->get_meta( 'tm_clickid' );
 	        }
 
-	        if ( ! $clickId ) {
-		        // This order has no clickid, don't send the postback
-		        error_log( "No clickId" );
-		        return;
-	        }
+			// Determine promo code if any (single code)
+			$promoCode = $this->getCouponFromOrder( $order );
+
+			if ( ! $clickId && ! $promoCode ) {
+				// No clickid and no promo code: don't send postback
+				error_log( "No clickId or promo code" );
+				return;
+			}
 
             $isPendingEnabled = isset($this->settings['send_pending_conv']) && $this->settings['send_pending_conv'] == 'yes';
 
@@ -386,11 +478,29 @@ class TrafficManagerWc_Integration extends WC_Integration {
 		        $orderAmount = $orderAmount - $totalDiscount;
 	        }
 
-            // Build the url
-            $url = $this->settings['postbackUrl'];
-            $url = str_replace( '{clickid}', $clickId, $url );
-            $url = str_replace( '{transaction_id}', $orderId, $url );
-            $url = str_replace( '{amount}', $orderAmount, $url );
+			// Build the url
+			$url = $this->settings['postbackUrl'];
+			$url = str_replace( '{clickid}', (string) $clickId, $url );
+			$url = str_replace( '{transaction_id}', (string) $orderId, $url );
+			$url = str_replace( '{amount}', (string) $orderAmount, $url );
+
+			// Append promo code used on the order, if any (single code)
+			if ( $promoCode ) {
+				$url .= '&promo_code=' . rawurlencode( $promoCode );
+			}
+
+			// Append user agent and client IP if available
+			$ua = '';
+			if ( isset( $_SERVER['HTTP_USER_AGENT'] ) ) {
+				$ua = sanitize_text_field( substr( (string) $_SERVER['HTTP_USER_AGENT'], 0, 512 ) );
+			}
+			$ip = $this->detectClientIp();
+			if ( $ua ) {
+				$url .= '&ua=' . rawurlencode( $ua );
+			}
+			if ( $ip ) {
+				$url .= '&ip=' . rawurlencode( $ip );
+			}
 
 	        if ( $status == 'new_order' && $isPendingEnabled ) {
 		        // The postback must be sent, without 'approve' parameter
@@ -424,6 +534,31 @@ class TrafficManagerWc_Integration extends WC_Integration {
         }
     }
 
+	private function detectClientIp() {
+		$candidates = array();
+		if ( isset( $_SERVER['HTTP_CF_CONNECTING_IP'] ) ) {
+			$candidates[] = trim( (string) $_SERVER['HTTP_CF_CONNECTING_IP'] );
+		}
+		if ( isset( $_SERVER['HTTP_X_FORWARDED_FOR'] ) ) {
+			$xff = explode( ',', (string) $_SERVER['HTTP_X_FORWARDED_FOR'] );
+			if ( ! empty( $xff ) ) {
+				$candidates[] = trim( (string) $xff[0] );
+			}
+		}
+		if ( isset( $_SERVER['HTTP_CLIENT_IP'] ) ) {
+			$candidates[] = trim( (string) $_SERVER['HTTP_CLIENT_IP'] );
+		}
+		if ( isset( $_SERVER['REMOTE_ADDR'] ) ) {
+			$candidates[] = trim( (string) $_SERVER['REMOTE_ADDR'] );
+		}
+		foreach ( $candidates as $candidate ) {
+			if ( $candidate && filter_var( $candidate, FILTER_VALIDATE_IP ) ) {
+				return $candidate;
+			}
+		}
+		return '';
+	}
+
     public function handle_missing_clickid( $order_id ) {
         if ( ! $order_id ) {
             return;
@@ -437,15 +572,47 @@ class TrafficManagerWc_Integration extends WC_Integration {
     }
 
     public function display_clickid_in_admin( $order ) {
-        $clickid = $order->get_meta( 'tm_clickid' );
         $lead_id = $order->get_meta( 'tm_lead_id' );
-        if ( $lead_id ) {
+		if ( $lead_id ) {
             echo '<p class="form-field"><strong>TM lead ID:</strong> ' . esc_html( $lead_id ) . '</p>';
-            if ( $clickid ) {
-                echo '<p class="form-field"><strong>TM clickid:</strong> ' . esc_html( $clickid ) . '</p>';
-            }
-        } else {
-            echo '<p class="form-field"><strong>TM clickid:</strong> ' . ( $clickid ? esc_html( $clickid ) : 'missing' ) . '</p>';
+        }
+
+        $clickId = $order->get_meta( 'tm_clickid' );
+        if ( $clickId ) {
+            echo '<p class="form-field"><strong>TM clickid:</strong> ' . esc_html( $clickId ) . '</p>';
+        }
+
+        $promoCode = $this->getCouponFromOrder( $order );
+        if ( $promoCode ) {
+            echo '<p class="form-field"><strong>Promo code:</strong> ' . esc_html( $promoCode ) . '</p>';
+        }
+
+        if ( ! $clickId && ! $promoCode ) {
+            echo '<p class="form-field"><strong>No TM clickid or promo code associated with this order.</strong></p>';
         }
     }
+
+    private function getCouponFromOrder( $order ) {
+        $coupons = method_exists( $order, 'get_coupon_codes' ) ? $order->get_coupon_codes() : ( method_exists( $order, 'get_used_coupons' ) ? $order->get_used_coupons() : array() );
+        if ( ! empty( $coupons ) ) {
+            $first_code = is_array( $coupons ) ? reset( $coupons ) : $coupons;
+            if ( $first_code ) {
+                return (string) $first_code;
+            }
+        }
+        return null;
+    }
 }
+
+add_action( 'admin_post_tm_run_import', function() {
+    if ( ! current_user_can( 'manage_options' ) ) {
+        wp_die( 'Unauthorized' );
+    }
+    check_admin_referer( 'tm_run_import' );
+    if ( function_exists( 'trafficmanager_fetch_promo_codes_and_import' ) ) {
+        trafficmanager_fetch_promo_codes_and_import();
+    }
+    $url = add_query_arg( 'tm_import_done', '1', admin_url( 'admin.php?page=wc-settings&tab=integration&section=trafficmanager-plugin' ) );
+    wp_safe_redirect( $url );
+    exit;
+} );

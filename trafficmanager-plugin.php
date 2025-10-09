@@ -42,8 +42,17 @@ class TrafficManagerPlugin {
 	 * Start up
 	 */
 	public function __construct() {
-		// WooCommerce plugin must be active
-		if ( ! in_array( 'woocommerce/woocommerce.php', apply_filters( 'active_plugins', get_option( 'active_plugins' ) ) ) ) {
+		// Use plugins_loaded hook to ensure WooCommerce is available
+		add_action( 'plugins_loaded', array( $this, 'init_integration' ) );
+	}
+
+	/**
+	 * Initialize integration after plugins are loaded
+	 */
+	public function init_integration() {
+		// Check if WooCommerce is active using multiple methods
+		if ( ! $this->is_woocommerce_active() ) {
+			add_action( 'admin_notices', array( $this, 'woocommerce_missing_notice' ) );
 			return;
 		}
 
@@ -52,6 +61,41 @@ class TrafficManagerPlugin {
 
 		// Plugin links
 		add_filter( 'plugin_action_links_' . plugin_basename( __FILE__ ), array( $this, 'plugin_action_links' ) );
+	}
+
+	/**
+	 * Check if WooCommerce is active
+	 */
+	private function is_woocommerce_active() {
+		// Method 1: Check if WC class exists (most reliable)
+		if ( class_exists( 'WooCommerce' ) || class_exists( 'WC' ) ) {
+			return true;
+		}
+
+		// Method 2: Check active plugins
+		if ( function_exists( 'get_option' ) ) {
+			$active_plugins = get_option( 'active_plugins', array() );
+			if ( in_array( 'woocommerce/woocommerce.php', $active_plugins ) ) {
+				return true;
+			}
+		}
+
+		// Method 3: Check for multisite
+		if ( function_exists( 'is_multisite' ) && is_multisite() ) {
+			$plugins = get_site_option( 'active_sitewide_plugins' );
+			if ( isset( $plugins['woocommerce/woocommerce.php'] ) ) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * Admin notice when WooCommerce is missing
+	 */
+	public function woocommerce_missing_notice() {
+		echo '<div class="notice notice-error"><p><strong>TrafficManager WC:</strong> WooCommerce plugin is required and must be activated.</p></div>';
 	}
 
 
@@ -80,9 +124,16 @@ class TrafficManagerPlugin {
 	 */
 	function register_integration( $integrations ) {
 
-		include __DIR__ . '/integration.php';
+		include_once __DIR__ . '/integration.php';
 
-		$integrations[] = 'TrafficManagerWc_Integration';
+		if ( class_exists( 'TrafficManagerWc_Integration' ) ) {
+			$integrations[] = 'TrafficManagerWc_Integration';
+		} else {
+			// Debug: Add admin notice if class doesn't exist
+			add_action( 'admin_notices', function() {
+				echo '<div class="notice notice-error"><p><strong>TrafficManager WC:</strong> Integration class could not be loaded.</p></div>';
+			});
+		}
 
 		return $integrations;
 	}
@@ -105,3 +156,26 @@ class TrafficManagerPlugin {
 }
 
 $trfmng = TrafficManagerPlugin::init();
+
+// Define plugin file constant for hooks and includes
+if ( ! defined( 'TRAFFICMANAGER_WC_PLUGIN_FILE' ) ) {
+    define( 'TRAFFICMANAGER_WC_PLUGIN_FILE', __FILE__ );
+}
+
+// Load cron logic (import promo codes)
+require_once __DIR__ . '/cron-import.php';
+
+// Load promo codes endpoints and helpers
+require_once __DIR__ . '/promo-codes.php';
+
+// Add admin action to manually trigger cron for testing
+add_action( 'wp_ajax_trafficmanager_cron', function() {
+	// Check user capability
+	if ( ! current_user_can( 'manage_options' ) ) {
+		wp_die( 'Unauthorized user.' );
+	}
+
+	error_log( 'TrafficManager: Manual cron trigger initiated' );
+	do_action( 'trafficmanager_wc_fetch_promo_codes' );
+	wp_die( 'Cron job triggered manually. Check logs for results.' );
+} );
