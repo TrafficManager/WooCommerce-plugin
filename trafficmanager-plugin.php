@@ -179,3 +179,75 @@ add_action( 'wp_ajax_trafficmanager_cron', function() {
 	do_action( 'trafficmanager_wc_fetch_promo_codes' );
 	wp_die( 'Cron job triggered manually. Check logs for results.' );
 } );
+
+// Add "Import promo codes from TrafficManager" button on WooCommerce coupons page
+add_action( 'manage_posts_extra_tablenav', function( $which ) {
+	// Only show on top of the coupons list page
+	if ( 'top' !== $which ) {
+		return;
+	}
+	
+	$screen = get_current_screen();
+	if ( ! $screen || 'edit-shop_coupon' !== $screen->id ) {
+		return;
+	}
+	
+	// Check user capability
+	if ( ! current_user_can( 'manage_options' ) ) {
+		return;
+	}
+	
+	$action_url = admin_url( 'admin-post.php' );
+	$nonce = wp_create_nonce( 'tm_run_import_coupons' );
+	
+	echo '<div class="alignleft actions">';
+	echo '<a class="button button-primary" href="' . esc_url( $action_url . '?action=tm_run_import_coupons&_wpnonce=' . $nonce ) . '" style="margin-left: 8px;">';
+	echo esc_html__( 'Import promo codes from TrafficManager', 'trafficmanager-plugin' );
+	echo '</a>';
+	echo '</div>';
+} );
+
+// Handler for the import button on coupons page
+add_action( 'admin_post_tm_run_import_coupons', function() {
+	if ( ! current_user_can( 'manage_options' ) ) {
+		wp_die( 'Unauthorized' );
+	}
+	check_admin_referer( 'tm_run_import_coupons' );
+	
+	if ( function_exists( 'trafficmanager_fetch_promo_codes_and_import' ) ) {
+		trafficmanager_fetch_promo_codes_and_import();
+	}
+	
+	// Redirect back to coupons page with success message
+	$url = add_query_arg( 'tm_import_done', '1', admin_url( 'edit.php?post_type=shop_coupon' ) );
+	wp_safe_redirect( $url );
+	exit;
+} );
+
+// Display success message after import on coupons page
+add_action( 'admin_notices', function() {
+	$screen = get_current_screen();
+	if ( ! $screen || 'edit-shop_coupon' !== $screen->id ) {
+		return;
+	}
+	
+	if ( ! isset( $_GET['tm_import_done'] ) ) {
+		return;
+	}
+	
+	$last = get_option( 'trafficmanager_wc_last_import_result', array() );
+	if ( $last ) {
+		$processed = isset( $last['processed'] ) ? intval( $last['processed'] ) : 0;
+		$created = isset( $last['created'] ) ? intval( $last['created'] ) : 0;
+		$updated = isset( $last['updated'] ) ? intval( $last['updated'] ) : 0;
+		$skipped = isset( $last['skipped'] ) ? intval( $last['skipped'] ) : 0;
+		
+		echo '<div class="notice notice-success is-dismissible"><p>';
+		echo '<strong>' . esc_html__( 'TrafficManager import finished.', 'trafficmanager-plugin' ) . '</strong> ';
+		echo esc_html__( 'Processed', 'trafficmanager-plugin' ) . ': ' . $processed . ', ';
+		echo esc_html__( 'Created', 'trafficmanager-plugin' ) . ': ' . $created . ', ';
+		echo esc_html__( 'Updated', 'trafficmanager-plugin' ) . ': ' . $updated . ', ';
+		echo esc_html__( 'Skipped', 'trafficmanager-plugin' ) . ': ' . $skipped . '.';
+		echo '</p></div>';
+	}
+} );
