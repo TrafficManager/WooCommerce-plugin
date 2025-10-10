@@ -3,7 +3,7 @@
 /**
  * Class TrafficManagerWc_Integration
  *
- * Version: 1.5.2
+ * Version: 1.5.4
  * Traffic Manager Group SRL
  * https://www.trafficmanager.com/woocommerce-plugin/
  */
@@ -68,7 +68,9 @@ class TrafficManagerWc_Integration extends WC_Integration {
 	function add_cookie_to_order( $order_id ) {
 		if ( isset( $_COOKIE['tm_clickid'] ) && preg_match( '/^[A-Z][A-Z][A-Z]?[0-9a-f]{32}$/', $_COOKIE['tm_clickid'] ) ) {
 			$tm_clickid = sanitize_text_field( $_COOKIE['tm_clickid'] );
-			update_post_meta( $order_id, 'tm_clickid', $tm_clickid );
+			$order = wc_get_order( $order_id );
+			$order->update_meta_data( 'tm_clickid', $tm_clickid );
+			$order->save();
 
 			if ( isset( $this->settings['leads_mode'] ) && $this->settings['leads_mode'] == 'yes' ) {
                 // If leads mode is enabled, don't send pending postback
