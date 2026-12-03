@@ -114,48 +114,67 @@ class TrafficManagerWc_Integration extends WC_Integration {
 		$this->init_settings();
 
 		$post_data = $this->get_post_data();
+		$credentials = array();
 
 		foreach ( $this->get_form_fields() as $key => $field ) {
 			if ( 'title' !== $this->get_field_type( $field ) ) {
 				try {
-					$this->settings[ $key ] = $this->get_field_value( $key, $field, $post_data );
+					$value = $this->get_field_value( $key, $field, $post_data );
+					if ( 'api_key' === $key || 'user_id' === $key ) {
+						$credentials[ $key ] = $value;
+					} else {
+						$this->settings[ $key ] = $value;
+					}
 				} catch ( Exception $e ) {
 					WC_Admin_Settings::add_error( $e->getMessage() );
 				}
 			}
 		}
 
-		if ( $this->settings['api_key'] && $this->settings['user_id'] ) {
-			// Get the postback URL from the TrafficManager API
-			$args     = [
-				'headers' => [
-					'X-User-ID' => $this->settings['user_id'],
-					'X-Api-Key' => $this->settings['api_key']
-				]
-			];
-			$response = wp_remote_get( 'https://api.trafficmanager.com/v1/getPostbackUrl/', $args );
-
-			if ( is_wp_error( $response ) ) {
-				WC_Admin_Settings::add_error( 'Unexpected error occurred. Please try again later or contact the TrafficManager support.' );
-			} else {
-				$body        = wp_remote_retrieve_body( $response );
-				$apiResponse = json_decode( $body, true );
-				if ( isset( $apiResponse['status'] ) && $apiResponse['status'] == 200 ) {
-					$this->settings['networkName'] = $apiResponse['networkName'];
-					$this->settings['username']    = $apiResponse['username'];
-					$this->settings['postbackUrl'] = $apiResponse['postbackUrl'];
-				} else {
-					WC_Admin_Settings::add_error( 'Error occurred: ' . ( isset($apiResponse['message']) ? $apiResponse['message'] : 'unknown error' ) );
-				}
-			}
-		} else {
-			$this->settings['networkName'] = '';
-			$this->settings['username']    = '';
-			$this->settings['postbackUrl'] = '';
+		if ( isset( $credentials['user_id'], $credentials['api_key'] ) ) {
+			$this->update_connection( $credentials );
 		}
 
-
 		return update_option( $this->get_option_key(), apply_filters( 'woocommerce_settings_api_sanitized_fields_' . $this->id, $this->settings ) );
+	}
+
+	private function update_connection( $credentials ) {
+		if ( '' === $credentials['user_id'] || '' === $credentials['api_key'] ) {
+			$this->settings = array_merge( $this->settings, $credentials, array( 'networkName' => '', 'username' => '', 'postbackUrl' => '' ) );
+			return;
+		}
+
+		$response = wp_remote_get( 'https://api.trafficmanager.com/v1/getPostbackUrl/', array(
+			'redirection' => 0,
+			'headers' => array(
+				'X-User-ID' => $credentials['user_id'],
+				'X-Api-Key' => $credentials['api_key'],
+			),
+		) );
+		$data = json_decode( wp_remote_retrieve_body( $response ), true );
+		$url = isset( $data['postbackUrl'] ) && is_string( $data['postbackUrl'] ) ? parse_url( $data['postbackUrl'] ) : false;
+		$postback_args = array();
+		if ( isset( $url['query'] ) ) {
+			parse_str( $url['query'], $postback_args );
+		}
+		if ( 200 !== (int) wp_remote_retrieve_response_code( $response )
+			|| ! isset( $data['status'], $data['networkName'], $data['username'], $url['scheme'], $url['host'] )
+			|| ! in_array( $data['status'], array( 200, '200' ), true )
+			|| ! is_string( $data['networkName'] ) || ! is_string( $data['username'] )
+			|| 'https' !== $url['scheme'] || empty( $url['host'] )
+			|| empty( $postback_args['key'] ) || ! is_string( $postback_args['key'] )
+		) {
+			$message = isset( $data['message'] ) && is_string( $data['message'] ) ? esc_html( $data['message'] )
+				: esc_html__( 'Could not verify the TrafficManager credentials. Please try again later.', 'trafficmanager-plugin' );
+			WC_Admin_Settings::add_error( $message );
+			return;
+		}
+
+		$this->settings = array_merge( $this->settings, $credentials, array(
+			'networkName' => $data['networkName'],
+			'username'    => $data['username'],
+			'postbackUrl' => $data['postbackUrl'],
+		) );
 	}
 
 	/**
@@ -172,9 +191,9 @@ class TrafficManagerWc_Integration extends WC_Integration {
 				'default'     => ''
 			),
 			'api_key'    => array(
-				'title'       => __( 'Your API key', 'trafficmanager-plugin' ),
+				'title'       => __( 'API token or legacy API key', 'trafficmanager-plugin' ),
 				'type'        => 'text',
-				'description' => __( 'Enter your Private API Key. You can find it in the security page on your platform (Profile menu > Security).', 'trafficmanager-plugin' ),
+				'description' => __( 'Create a read-and-write API token in Profile > Security, or enter your existing API key.', 'trafficmanager-plugin' ),
 				'desc_tip'    => true,
 				'default'     => ''
 			),
@@ -240,21 +259,16 @@ class TrafficManagerWc_Integration extends WC_Integration {
 	}
 
 	public function validate_user_id_field( $key, $value ) {
-		if ( ! preg_match( '/^[a-z0-9\-]{36}$/i', $value ) ) {
-			WC_Admin_Settings::add_error( esc_html__( 'Invalid user ID.', 'trafficmanager-plugin' ) );
-
-			return '';
+		if ( null !== $value && '' !== $value && ( ! is_string( $value ) || ! preg_match( '/\A[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\z/i', $value ) ) ) {
+			throw new Exception( esc_html__( 'Invalid user ID.', 'trafficmanager-plugin' ) );
 		}
 
 		return $value;
 	}
 
 	public function validate_api_key_field( $key, $value ) {
-
-		if ( isset( $value ) && ! preg_match( '/^[A-Z][A-Z][A-Z]?[0-9a-f]{40}$/', $value ) ) { // App prefix + sha1 key (40 digits long)
-			WC_Admin_Settings::add_error( esc_html__( 'Invalid API key.', 'trafficmanager-plugin' ) );
-
-			return '';
+		if ( null !== $value && '' !== $value && ( ! is_string( $value ) || ! preg_match( '/\A[A-Z]{2,3}(?:[a-f0-9]{40}|tk_[a-f0-9]{48})\z/', $value ) ) ) {
+			throw new Exception( esc_html__( 'Invalid API token or legacy API key.', 'trafficmanager-plugin' ) );
 		}
 
 		return $value;
@@ -268,18 +282,18 @@ class TrafficManagerWc_Integration extends WC_Integration {
 		ob_start();
 
 		if ( ! isset( $this->settings['networkName'] ) || ! $this->settings['networkName'] ) {
-			echo '<div class="notice notice-warning"><p>' . __( 'The TrafficManager plugin is not active. Insert your user ID and API key to enable the plugin.', 'trafficmanager-plugin' ) . '</p></div>';
+			echo '<div class="notice notice-warning"><p>' . __( 'The TrafficManager plugin is not active. Enter your user ID and a read-and-write API token or legacy API key to enable the plugin.', 'trafficmanager-plugin' ) . '</p></div>';
 		} else {
-			echo '<div class="notice notice-success"><p>' . __( 'The TrafficManager plugin is active. Completed sales are sent to the ' . $this->settings['networkName'] . ' tracking platform.', 'trafficmanager-plugin' ) . '</p></div>';
+			echo '<div class="notice notice-success"><p>' . sprintf( esc_html__( 'The TrafficManager plugin is active. Completed sales are sent to the %s tracking platform.', 'trafficmanager-plugin' ), esc_html( $this->settings['networkName'] ) ) . '</p></div>';
 			?>
             <tr valign="top">
                 <th scope="row" class="titledesc"><?= __( 'Network name', 'trafficmanager-plugin' ) ?></th>
-                <td class="forminp"><strong><?= $this->settings['networkName'] ?></strong></td>
+                <td class="forminp"><strong><?= esc_html( $this->settings['networkName'] ) ?></strong></td>
             </tr>
             <tr valign="top">
                 <th scope="row" class="titledesc"
                     style="padding-top:0"><?= __( 'Username', 'trafficmanager-plugin' ) ?></th>
-                <td class="forminp" style="padding-top:0"><strong><?= $this->settings['username'] ?></strong></td>
+                <td class="forminp" style="padding-top:0"><strong><?= esc_html( $this->settings['username'] ) ?></strong></td>
                 </td>
             </tr>
 			<?php
@@ -387,9 +401,12 @@ class TrafficManagerWc_Integration extends WC_Integration {
         /** @var WC_Order $order */
 
 		// Parse the postback url to get the postback domain and key
-		$postbackUrl = parse_url( $this->settings['postbackUrl'] );
-
-		if ( ! $postbackUrl ) {
+		$postbackUrl = empty( $this->settings['postbackUrl'] ) ? false : parse_url( $this->settings['postbackUrl'] );
+		if ( ! isset( $postbackUrl['host'], $postbackUrl['query'] ) ) {
+			return;
+		}
+		parse_str( $postbackUrl['query'], $args );
+		if ( empty( $args['key'] ) || ! is_string( $args['key'] ) ) {
 			return;
 		}
 
@@ -403,8 +420,6 @@ class TrafficManagerWc_Integration extends WC_Integration {
 		if ( $totalDiscount ) {
 			$orderAmount = $orderAmount - $totalDiscount;
 		}
-
-		parse_str( $postbackUrl['query'], $args );
 
 		$status = $order->get_status();
 
@@ -444,10 +459,6 @@ class TrafficManagerWc_Integration extends WC_Integration {
 	}
 
 	private function sendPostback( $orderId, $status ) {
-        if (!isset( $this->settings['postbackUrl'] ) ) {
-            return;
-        }
-
 	    if ( isset( $this->settings['send_canceled_conv'] ) && 'wc-' . $status == $this->settings['send_canceled_conv'] ) {
 		    $this->postback( $orderId, $status );
 	    } elseif ( isset( $this->settings['order_status'] ) && 'wc-' . $status == $this->settings['order_status'] ) {
@@ -456,6 +467,10 @@ class TrafficManagerWc_Integration extends WC_Integration {
     }
 
     private function postback( $orderId, $status, $clickId = null ) {
+        if ( empty( $this->settings['postbackUrl'] ) ) {
+            return;
+        }
+
         try {
             $order = new WC_Order( $orderId );
 
@@ -525,14 +540,13 @@ class TrafficManagerWc_Integration extends WC_Integration {
 
             // Send the postback
             $response = wp_remote_get( $url );
-            if ( is_wp_error( $response ) ) {
-                error_log( 'TrafficManager postback failed: ' . $url );
-            } elseif ( 'OK' !== $response ) {
-                error_log( 'TrafficManager postback not valid: ' . $url );
+            $code = (int) wp_remote_retrieve_response_code( $response );
+            $body = trim( wp_remote_retrieve_body( $response ) );
+            if ( $code !== 200 || ! preg_match( '/^OK(?:$|\.| - )/', $body ) ) {
+                error_log( 'TrafficManager postback failed for order ' . (int) $orderId . ' (HTTP ' . $code . ')' );
             }
-
         } catch ( Exception $ex ) {
-            error_log( $ex->getMessage() );
+            error_log( 'TrafficManager postback failed for order ' . (int) $orderId );
         }
     }
 

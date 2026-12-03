@@ -39,6 +39,7 @@ function trafficmanager_fetch_promo_codes_and_import() {
 	$debug['admin_domain_request_url'] = $admin_domain_url;
 	$adm_args = array(
 		'timeout' => 20,
+		'redirection' => 0,
 		'headers' => array(
 			'X-User-ID' => $settings['user_id'],
 			'X-Api-Key' => $settings['api_key'],
@@ -85,6 +86,7 @@ function trafficmanager_fetch_promo_codes_and_import() {
 
 	$args = array(
 		'timeout' => 20,
+		'redirection' => 0,
 		'headers' => array(
 			'X-User-ID' => $settings['user_id'],
 			'X-Api-Key' => $settings['api_key'],
@@ -297,6 +299,7 @@ function trafficmanager_fetch_promo_codes_and_import() {
 		$debug['status_update_url'] = $status_url;
 		$post_args = array(
 			'timeout' => 20,
+			'redirection' => 0,
 			'headers' => array(
 				'X-User-ID' => $settings['user_id'],
 				'X-Api-Key' => $settings['api_key'],
