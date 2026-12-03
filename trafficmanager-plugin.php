@@ -3,7 +3,9 @@
 Plugin Name: TrafficManager WC
 Plugin URI: https://www.trafficmanager.com/woocommerce-plugin/
 Description: Official integration plugin between WooCommerce and the TrafficManager tracking platform.
-Version: 1.5.4
+Version: 1.5.5
+Requires at least: 5.3
+Requires PHP: 5.6.20
 Author: Traffic Manager Group SRL
 Author URI: https://www.trafficmanager.com/
 License: GPL3

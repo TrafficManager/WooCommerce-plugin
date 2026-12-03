@@ -1,9 +1,9 @@
 === TrafficManager WC ===
 Contributors: trafficmanager
 Tags: trafficmanager, trafficmanager.com, woocommerce, postback, affiliate postback
-Requires at least: 5.0
-Tested up to: 6.8
-Requires PHP: 5.6
+Requires at least: 5.3
+Tested up to: 7.1
+Requires PHP: 5.6.20
 License: GPL3
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
